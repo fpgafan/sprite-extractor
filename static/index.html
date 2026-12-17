@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Sprite Extractor</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <h1>Sprite Extractor</h1>
+  <p class="subtitle">Convierte un vídeo con chroma key en sprites con transparencia</p>
+</header>
+
+<main>
+  <ol id="stepper" class="stepper hidden">
+    <li data-step="1">1. Vídeo</li>
+    <li data-step="2">2. Rango</li>
+    <li data-step="3">3. Chroma key</li>
+    <li data-step="4">4. Frames</li>
+    <li data-step="5">5. Salida</li>
+  </ol>
+
+  <!-- Paso 1: subir vídeo -->
+  <section id="step-1" class="panel step">
+    <h2>1. Subir vídeo</h2>
+    <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Zona de subida de vídeo">
+      <p>Arrastra un vídeo aquí o haz clic para elegir un archivo</p>
+      <input type="file" id="file-input" accept="video/*" hidden>
+    </div>
+    <p id="upload-status" class="status" role="status" aria-live="polite"></p>
+  </section>
+
+  <!-- Paso 2: rango de frames (monitor tipo editor de vídeo) -->
+  <section id="step-2" class="panel step hidden">
+    <h2>2. Rango de frames a usar</h2>
+    <p id="video-meta" class="meta"></p>
+
+    <div class="monitor">
+      <canvas id="frame-canvas"></canvas>
+    </div>
+    <p class="hint">Haz clic sobre la imagen para elegir el color del chroma (cuentagotas)</p>
+
+    <div class="transport">
+      <button type="button" id="prev-frame-btn" class="transport-btn" title="Frame anterior">&#9664;</button>
+      <button type="button" id="play-btn" class="transport-btn play" title="Reproducir / pausar (espacio)">&#9654;</button>
+      <button type="button" id="next-frame-btn" class="transport-btn" title="Frame siguiente">&#9654;&#9654;</button>
+      <span id="timecode" class="timecode">00:00.00 · frame 0 / 0</span>
+      <span class="transport-spacer"></span>
+      <button type="button" id="set-in-btn" class="transport-btn" title="Marcar entrada en el frame actual">[ Entrada</button>
+      <button type="button" id="set-out-btn" class="transport-btn" title="Marcar salida en el frame actual">Salida ]</button>
+    </div>
+
+    <div class="timeline" id="timeline" title="Haz clic o arrastra para mover el cabezal">
+      <div class="timeline-selection" id="timeline-selection"></div>
+      <div class="timeline-playhead" id="timeline-playhead"></div>
+    </div>
+
+    <div class="range-fields">
+      <div class="field">
+        <label for="start-slider">Entrada (in): <span id="start-value">0</span></label>
+        <input type="range" id="start-slider" min="0" max="0" value="0">
+      </div>
+      <div class="field">
+        <label for="end-slider">Salida (out): <span id="end-value">0</span></label>
+        <input type="range" id="end-slider" min="0" max="0" value="0">
+      </div>
+    </div>
+    <p id="range-info" class="meta"></p>
+
+    <div class="step-nav">
+      <button id="to-step-3-btn" class="primary">Ajustar chroma key &rarr;</button>
+    </div>
+  </section>
+
+  <!-- Paso 3: chroma key y recorte -->
+  <section id="step-3" class="panel step hidden">
+    <h2>3. Chroma key y recorte</h2>
+    <div class="controls-grid">
+      <div class="field">
+        <label>Color chroma</label>
+        <div class="chroma-row">
+          <span id="chroma-swatch" class="swatch"></span>
+          <span id="chroma-value">rgb(0, 255, 0)</span>
+        </div>
+      </div>
+      <div class="field">
+        <label for="tolerance-slider">Tolerancia: <span id="tolerance-value">12</span></label>
+        <input type="range" id="tolerance-slider" min="0" max="100" value="12">
+      </div>
+      <div class="field">
+        <label for="feather-slider">Feather (suavizado): <span id="feather-value">3</span>px</label>
+        <input type="range" id="feather-slider" min="0" max="30" value="3">
+      </div>
+      <div class="field">
+        <label for="size-select">Tamaño de sprite</label>
+        <select id="size-select">
+          <option value="64">64 x 64</option>
+          <option value="128">128 x 128</option>
+          <option value="256" selected>256 x 256</option>
+          <option value="512">512 x 512</option>
+        </select>
+        <label><input type="checkbox" id="pixel-art-checkbox" checked> Pixel art (bordes nítidos, sin suavizado)</label>
+      </div>
+      <div class="field">
+        <label for="margin-slider">Margen alrededor del sprite: <span id="margin-value">8</span>%</label>
+        <input type="range" id="margin-slider" min="0" max="40" step="1" value="8">
+      </div>
+    </div>
+
+    <div id="fixed-crop-editor">
+      <p class="hint">Recorte manual: arrastra sobre la imagen para dibujar el rectángulo. Se usa exactamente el mismo rectángulo en todos los frames y en todas las animaciones (se recuerda por vídeo), así el personaje mantiene tamaño y posición.</p>
+      <div class="monitor"><canvas id="crop-canvas"></canvas></div>
+      <div class="crop-fields">
+        <label for="crop-x">X</label>
+        <input type="number" id="crop-x" step="1">
+        <label for="crop-y">Y</label>
+        <input type="number" id="crop-y" step="1">
+        <label for="crop-w">Ancho</label>
+        <input type="number" id="crop-w" min="1" step="1">
+        <label for="crop-h">Alto</label>
+        <input type="number" id="crop-h" min="1" step="1">
+        <button type="button" id="crop-fit-btn" class="secondary">Ajustar al personaje (rango actual)</button>
+        <button type="button" id="crop-full-btn" class="secondary">Resolución del vídeo</button>
+      </div>
+      <p id="crop-status" class="hint"></p>
+    </div>
+
+    <div class="single-preview">
+      <p class="hint">Vista previa del frame actual (<span id="single-preview-frame">0</span>):</p>
+      <div class="checkerboard box"><canvas id="single-preview-canvas" width="256" height="256"></canvas></div>
+    </div>
+
+    <div class="step-nav">
+      <button id="back-to-step-2-btn" class="secondary">&larr; Atrás</button>
+      <button id="to-step-4-btn" class="primary">Extraer frames &rarr;</button>
+    </div>
+  </section>
+
+  <!-- Paso 4: frames extraídos y previsualizados -->
+  <section id="step-4" class="panel step hidden">
+    <h2>4. Frames extraídos</h2>
+    <p class="hint">Cada miniatura es el sprite ya procesado. Haz clic sobre la imagen para quitarla (vuelve a hacer clic para recuperarla); usa las flechas de debajo de cada una para ajustar su posición a mano.</p>
+
+    <div class="field">
+      <label><input type="checkbox" id="all-frames-checkbox" checked> Usar todos los frames del rango (sin reducir ni buscar keyframes automáticamente)</label>
+    </div>
+
+    <div class="extract-controls">
+      <div class="field" id="keyframe-count-field">
+        <label for="keyframe-count">Nº de frames finales</label>
+        <input type="number" id="keyframe-count" min="1" value="1">
+        <p class="hint">Máximo según el rango marcado en el paso 2: <span id="keyframe-count-max">-</span> frame(s).</p>
+      </div>
+      <div class="field">
+        <label for="thumb-size-slider">Tamaño de miniatura: <span id="thumb-size-value">120</span>px</label>
+        <input type="range" id="thumb-size-slider" min="64" max="240" step="8" value="120">
+      </div>
+      <button id="reextract-btn" class="secondary">Volver a extraer</button>
+    </div>
+
+    <div class="field">
+      <label><input type="checkbox" id="align-center-checkbox"> Alinear centrado (centra la animación completa en la celda, sin saltos entre frames)</label>
+    </div>
+
+    <div class="field">
+      <label for="stabilize-select">Estabilizar cámara (si el vídeo desplaza la cámara)</label>
+      <select id="stabilize-select">
+        <option value="off">No</option>
+        <option value="x">Solo horizontal (conserva saltos)</option>
+        <option value="xy">Horizontal y vertical</option>
+      </select>
+      <p class="hint">El recorte sigue al personaje en cada frame, tomando como referencia el frame en el que lo dibujaste.</p>
+    </div>
+
+    <p id="extract-status" class="status" role="status" aria-live="polite"></p>
+
+    <div class="preview-columns">
+      <div>
+        <p id="frame-selector-info" class="meta"></p>
+        <button id="restore-excluded-btn" class="secondary hidden">Restaurar frames excluidos</button>
+        <div id="frame-selector-grid" class="frame-thumb-grid"></div>
+      </div>
+      <div>
+        <h3>Animación en vivo</h3>
+        <div class="checkerboard box anim-box"><canvas id="step4-anim-canvas" width="256" height="256"></canvas></div>
+        <div class="field">
+          <label for="step4-anim-fps">FPS de vista previa: <span id="step4-anim-fps-value">12</span></label>
+          <input type="range" id="step4-anim-fps" min="1" max="30" value="12">
+        </div>
+        <p id="step4-anim-status" class="hint"></p>
+      </div>
+    </div>
+
+    <div class="step-nav">
+      <button id="back-to-step-3-btn" class="secondary">&larr; Atrás</button>
+      <button id="to-step-5-btn" class="primary">Continuar &rarr;</button>
+    </div>
+  </section>
+
+  <!-- Paso 5: salida -->
+  <section id="step-5" class="panel step hidden">
+    <h2>5. Salida</h2>
+    <div class="field">
+      <div class="radio-row">
+        <label><input type="radio" name="output-mode" value="spritesheet" checked> Spritesheet (PNG en cuadrícula)</label>
+        <label><input type="radio" name="output-mode" value="individual"> PNGs individuales (.zip)</label>
+        <label><input type="radio" name="output-mode" value="gif"> GIF animado (.gif)</label>
+      </div>
+    </div>
+    <div class="field">
+      <div class="radio-row">
+        <label><input type="checkbox" id="reverse-checkbox"> Orden invertido (reverse)</label>
+        <label><input type="checkbox" id="flip-h-checkbox"> Flip horizontal (espejo)</label>
+      </div>
+    </div>
+    <div id="grid-fields" class="range-fields">
+      <div class="field">
+        <label for="rows-input">Filas</label>
+        <input type="number" id="rows-input" min="1" max="50" value="1">
+      </div>
+      <div class="field">
+        <label for="cols-input">Columnas</label>
+        <input type="number" id="cols-input" min="1" max="50" value="1">
+      </div>
+    </div>
+    <button id="preview-btn" class="primary">Previsualizar sprites</button>
+
+    <div id="preview-result" class="hidden">
+      <p id="preview-status" class="status" role="status" aria-live="polite"></p>
+      <div class="preview-columns">
+        <div>
+          <h3>Cuadrícula de resultados</h3>
+          <div id="sprite-grid" class="sprite-grid checkerboard"></div>
+        </div>
+        <div>
+          <h3>Animación</h3>
+          <div class="checkerboard box anim-box"><canvas id="anim-canvas" width="256" height="256"></canvas></div>
+          <div class="field">
+            <label for="anim-fps">FPS de reproducción: <span id="anim-fps-value">12</span></label>
+            <input type="range" id="anim-fps" min="1" max="30" value="12">
+            <p class="hint">Este FPS también se usa al exportar el .gif.</p>
+          </div>
+        </div>
+      </div>
+      <button id="generate-btn" class="primary">Generar y descargar</button>
+    </div>
+
+    <div class="step-nav">
+      <button id="back-to-step-4-btn" class="secondary">&larr; Atrás</button>
+    </div>
+  </section>
+</main>
+
+<script src="/static/app.js"></script>
+</body>
+</html>
