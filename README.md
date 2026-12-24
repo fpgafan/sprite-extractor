@@ -47,13 +47,15 @@ python -m venv .venv
 python make_spritesheet.py clip.mp4 sheet.png --frames 25 --cols 5 --rows 5 --cell 256
 ```
 
-Opciones útiles: `--tolerance`, `--feather`, `--bg-color "#00FF00"`, `--anchor center|bottom`, `--center-mode global|individual`, `--preview`.
+Opciones útiles: `--tolerance`, `--feather`, `--bg-color "0,255,0"`, `--anchor center|bottom`, `--center-mode global|individual`, `--preview`.
+
+`--frames` se limita al número de frames disponibles, sin repetir el último, y la cuadrícula debe tener capacidad suficiente para todos los frames seleccionados.
 
 ---
 
 ## Flujo en la web
 
-1. **Subir vídeo** — máx. 200 MB y 2000 frames extraídos. La sesión vive 2 horas en `sessions/` y se borra automáticamente al expirar.
+1. **Subir vídeo** — máx. 200 MB y 2000 frames extraídos. Además hay límites de 4096×4096 px por frame y 200 millones de píxeles extraídos. La sesión se borra automáticamente tras 2 horas sin actividad.
 2. **Rango de frames** — marca entrada/salida en la línea de tiempo (el vídeo se muestrea a PNG por frame).
 3. **Color y recorte** — elige el chroma con el cuentagotas (RGB), ajusta **tolerancia** (cuánto color similar se considera fondo) y **feather** (suavizado del borde alfa). Dibuja el rectángulo de recorte sobre el vídeo; se recuerda por sesión.
 4. **Extracción** — revisa cada keyframe: excluye los que no sirvan, ajusta la posición individual (desplazamientos por frame) y previsualiza la animación con el slider de FPS.
@@ -68,6 +70,10 @@ Los ajustes de recorte se guardan en `localStorage` por sesión.
 - **Estabilización de cámara opcional** (`x` o `xy`): el recorte sigue al personaje por centro de masa en vez de quedarse fijo — útil si el vídeo se grabó a pulso.
 - **Pixel art**: reescalado sin interpolación suave ni alfas parciales para que los píxeles queden nítidos.
 - **Margen** configurable alrededor de cada sprite (% del lado de la celda).
+
+### Límites de recursos
+
+Para evitar consumo excesivo de memoria y disco, la app limita la previsualización a 200 frames, 25 millones de píxeles de salida y 50 MB de respuesta; la exportación a 500 frames, 50 millones de píxeles y 100 MB por archivo. Las spritesheets también tienen un presupuesto de 50 millones de píxeles. Las solicitudes que superen estos límites se rechazan con un error 400. El selector del frontend calcula el máximo según el rango, el tamaño del sprite y el presupuesto de previsualización (200 frames como máximo; por ejemplo, 95 frames a 512×512), para no enviar previsualizaciones que el backend rechazaría. El análisis del sujeto usa su propio límite de 500 frames, sin el presupuesto de píxeles de la previsualización.
 
 ## Estructura del proyecto
 
@@ -96,7 +102,7 @@ requirements.txt
 | `GET` | `/api/sessions/{id}/download` | descarga el resultado |
 | `DELETE` | `/api/sessions/{id}` | borra la sesión |
 
-Las sesiones expiran tras 2 horas; si recargas con una sesión vieja, vuelve a subir el vídeo.
+Las sesiones expiran tras 2 horas sin actividad; la limpieza periódica también elimina carpetas huérfanas. Si recargas con una sesión vieja, vuelve a subir el vídeo.
 
 ## Privacidad
 

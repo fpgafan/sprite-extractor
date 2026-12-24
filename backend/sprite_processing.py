@@ -330,10 +330,12 @@ def compose_sprite(
 
 
 def build_spritesheet(sprites: list[Image.Image], rows: int, cols: int, cell_size: int) -> Image.Image:
+    if rows <= 0 or cols <= 0 or cell_size <= 0:
+        raise ValueError("Las dimensiones de la spritesheet deben ser positivas")
+    if len(sprites) > rows * cols:
+        raise ValueError("La cuadrícula es demasiado pequeña para todos los sprites")
     sheet = Image.new("RGBA", (cols * cell_size, rows * cell_size), (0, 0, 0, 0))
     for i, sprite in enumerate(sprites):
-        if i >= rows * cols:
-            break
         r, c = divmod(i, cols)
         sheet.paste(sprite, (c * cell_size, r * cell_size))
     return sheet
@@ -384,19 +386,16 @@ def build_zip(sprites: list[Image.Image]) -> bytes:
 
 
 def process_pipeline(session, params, info: dict | None = None) -> list[tuple[int, Image.Image]]:
-    """Orquesta el pipeline completo: selección de frames (evitando
-    duplicados) -> chroma key + despill -> recorte manual -> composición
-    centrada en el canvas final (con la corrección manual por frame que el
-    usuario haya indicado en `frame_offsets`).
+    """Orquesta el pipeline completo sin conservar todos los frames BGR.
+
+    La selección de duplicados y la primera pasada calculan solo las máscaras
+    alfa. La composición vuelve a leer cada frame seleccionado del disco, lo
+    que reduce el pico de memoria sin cambiar el resultado visual.
 
     Si se pasa `info` (dict), se rellena con "clipped" (frames que no caben
     enteros en el recorte)."""
-    frame_cache: dict[int, np.ndarray | None] = {}
-
     def load(idx: int) -> np.ndarray | None:
-        if idx not in frame_cache:
-            frame_cache[idx] = cv2.imread(str(session.frame_path(idx)))
-        return frame_cache[idx]
+        return cv2.imread(str(session.frame_path(idx)))
 
     keyframes = select_keyframes(params.start, params.end, params.keyframe_count, frame_loader=load)
     excluded = set(getattr(params, "excluded", None) or [])
@@ -404,42 +403,64 @@ def process_pipeline(session, params, info: dict | None = None) -> list[tuple[in
         keyframes = [idx for idx in keyframes if idx not in excluded]
     chroma_rgb = (params.chroma_r, params.chroma_g, params.chroma_b)
 
-    frames: dict[int, np.ndarray] = {}
+    # Solo guardamos alfa (1 byte/píxel), no las imágenes BGR/BGRA completas.
     alphas: dict[int, np.ndarray] = {}
+    frame_shape: tuple[int, int] | None = None
     for idx in keyframes:
         frame = load(idx)
         if frame is None:
             continue
-        bgra = remove_chroma_background(frame, chroma_rgb, params.tolerance, params.feather)
-        frames[idx] = bgra[:, :, :3]
-        alphas[idx] = bgra[:, :, 3]
+        if frame_shape is None:
+            frame_shape = frame.shape[:2]
+        bgra = remove_chroma_background(
+            frame, chroma_rgb, params.tolerance, params.feather, despill=False
+        )
+        alphas[idx] = bgra[:, :, 3].copy()
 
-    valid_keyframes = [idx for idx in keyframes if idx in frames]
-    if not valid_keyframes:
+    valid_keyframes = [idx for idx in keyframes if idx in alphas]
+    if not valid_keyframes or frame_shape is None:
         return []
     if getattr(params, "reverse", False):
         valid_keyframes = list(reversed(valid_keyframes))
 
-    # Los frames excluidos no cuentan para el centrado ni para los avisos,
-    # tanto en el paso 4 (render_excluded) como en la salida final.
     included = {idx for idx in valid_keyframes if idx not in excluded}
     margin = getattr(params, "margin", MARGIN_RATIO * 100) / 100.0
     # Recorte manual: el mismo rectángulo (px de vídeo) para todos los frames
-    # y todas las animaciones -> misma escala y misma posición. Si no hay
-    # rectángulo válido, se usa el fotograma completo.
-    fh, fw = next(iter(frames.values())).shape[:2]
+    # y todas las animaciones -> misma escala y misma posición.
+    fh, fw = frame_shape
     if params.crop_w > 0 and params.crop_h > 0:
         rect = (params.crop_x, params.crop_y, params.crop_x + params.crop_w, params.crop_y + params.crop_h)
     else:
         rect = (0, 0, fw, fh)
     target_size = (rect[2] - rect[0], rect[3] - rect[1])
-    # Estabilización: el recorte se desplaza en cada frame lo mismo que el
-    # personaje respecto al frame de referencia (cámara en movimiento).
     stab = stabilization_shifts(
         alphas, getattr(params, "stabilize", "off"), _reference_centroid(session, params, alphas),
         [i for i in valid_keyframes if i in included],
     )
     rects = {idx: _shift_rect(rect, stab.get(idx, (0, 0))) for idx in valid_keyframes}
+    flip_h = getattr(params, "flip_h", False)
+    pixel_art = getattr(params, "pixel_art", False)
+    frame_offsets = getattr(params, "frame_offsets", None) or {}
+
+    # Segunda pasada: se recompone el color con despill y se libera cada BGR
+    # inmediatamente después de crear el sprite de salida.
+    composed: dict[int, Image.Image] = {}
+    for idx in valid_keyframes:
+        frame = load(idx)
+        if frame is None:
+            continue
+        bgra = remove_chroma_background(frame, chroma_rgb, params.tolerance, params.feather)
+        composed[idx] = compose_sprite(
+            bgra[:, :, :3], alphas[idx], rects[idx], params.size, flip_h, pixel_art, (0.0, 0.0), target_size,
+            margin=margin,
+        )
+
+    # Si un archivo desapareció entre ambas pasadas, no lo incluimos en la
+    # salida ni en los cálculos que dependen de los sprites compuestos.
+    valid_keyframes = [idx for idx in valid_keyframes if idx in composed]
+    if not valid_keyframes:
+        return []
+    included = {idx for idx in valid_keyframes if idx not in excluded}
     clipped: list[int] = []
     for idx in included:
         b = bounding_box(alphas[idx])
@@ -448,18 +469,6 @@ def process_pipeline(session, params, info: dict | None = None) -> list[tuple[in
             clipped.append(idx)
     if info is not None:
         info["clipped"] = sorted(clipped)
-    flip_h = getattr(params, "flip_h", False)
-    pixel_art = getattr(params, "pixel_art", False)
-    frame_offsets = getattr(params, "frame_offsets", None) or {}
-
-    # Se compone sin el ajuste manual; el centrado y el ajuste manual se
-    # aplican después como una traslación (ver _translate).
-    composed: dict[int, Image.Image] = {}
-    for idx in valid_keyframes:
-        composed[idx] = compose_sprite(
-            frames[idx], alphas[idx], rects[idx], params.size, flip_h, pixel_art, (0.0, 0.0), target_size,
-            margin=margin,
-        )
 
     shift_x = shift_y = 0
     if getattr(params, "align_center", False):
@@ -515,7 +524,9 @@ def subject_union_bbox(session, params) -> tuple[int, int, int, int] | None:
         frame = cv2.imread(str(session.frame_path(idx)))
         if frame is None:
             continue
-        alphas[idx] = remove_chroma_background(frame, chroma_rgb, params.tolerance, params.feather, despill=False)[:, :, 3]
+        alphas[idx] = remove_chroma_background(
+            frame, chroma_rgb, params.tolerance, params.feather, despill=False
+        )[:, :, 3].copy()
     # Con estabilización, las cajas se llevan a las coordenadas del frame de
     # referencia (restando el desplazamiento de cámara) antes de unirlas: si
     # no, la unión abarcaría todo el recorrido de la cámara.

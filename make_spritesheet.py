@@ -208,9 +208,14 @@ def select_key_frames(frame_paths: list[Path], n_frames: int, dup_thresh: float 
     2) Si quedan más frames únicos que n_frames, los muestrea de forma
        homogénea a lo largo de toda la animación.
     3) Si quedan menos, muestrea homogéneamente sobre la lista original.
+       Si se piden más frames que los disponibles, se limita al total sin
+       repetir el último frame.
     """
     if not frame_paths:
         return []
+    if n_frames <= 0:
+        raise ValueError("n_frames debe ser un entero positivo")
+    n_frames = min(n_frames, len(frame_paths))
 
     unique_idx = [0]
     prev_img = cv2.imread(str(frame_paths[0]))
@@ -223,12 +228,14 @@ def select_key_frames(frame_paths: list[Path], n_frames: int, dup_thresh: float 
 
     pool = unique_idx if len(unique_idx) >= n_frames else list(range(len(frame_paths)))
 
-    if len(pool) <= n_frames:
-        chosen = pool + [pool[-1]] * (n_frames - len(pool))
-    else:
+    if len(pool) == n_frames:
+        chosen = pool
+    elif len(pool) > n_frames:
         # muestreo homogéneo (incluye primer y último frame del pool)
         positions = np.linspace(0, len(pool) - 1, n_frames)
         chosen = [pool[int(round(p))] for p in positions]
+    else:
+        raise ValueError("No hay suficientes frames para la selección")
 
     return [frame_paths[i] for i in chosen]
 
@@ -263,6 +270,18 @@ def build_spritesheet(frame_paths: list[Path], cell: int, cols: int, rows: int,
                               mismo, pero el tamaño puede variar levemente
                               entre celdas si las poses cambian mucho.
     """
+    if cell <= 0 or cols <= 0 or rows <= 0:
+        raise ValueError("cell, cols y rows deben ser enteros positivos")
+    if not 0 <= margin_ratio < 1:
+        raise ValueError("margin_ratio debe estar en el intervalo [0, 1)")
+    if not frame_paths:
+        raise ValueError("No hay frames para generar la spritesheet")
+    if len(frame_paths) > rows * cols:
+        raise ValueError(
+            f"La cuadrícula {rows}x{cols} no puede contener {len(frame_paths)} frames; "
+            "aumenta rows/cols o reduce --frames"
+        )
+
     sheet_w, sheet_h = cell * cols, cell * rows
     sheet = Image.new("RGBA", (sheet_w, sheet_h), (0, 0, 0, 0))
     max_content = int(cell * (1 - margin_ratio))  # deja un margen alrededor
@@ -417,13 +436,27 @@ def main():
                           "parámetros de transparencia antes de procesar todo el video.")
     args = ap.parse_args()
 
+    if args.frames <= 0:
+        ap.error("--frames debe ser positivo")
+    if args.cols <= 0 or args.rows <= 0 or args.cell <= 0:
+        ap.error("--cols, --rows y --cell deben ser enteros positivos")
+    if not 0 <= args.margin < 1:
+        ap.error("--margin debe estar en el intervalo [0, 1)")
+    if args.feather < 0 or args.tolerance < 0:
+        ap.error("--feather y --tolerance no pueden ser negativos")
+
     bg_color = None
     if args.bg_color:
         try:
-            r, g, b = [int(c) for c in args.bg_color.split(",")]
+            parts = args.bg_color.split(",")
+            if len(parts) != 3:
+                raise ValueError
+            r, g, b = [int(c) for c in parts]
+            if any(not 0 <= c <= 255 for c in (r, g, b)):
+                raise ValueError
             bg_color = (b, g, r)  # OpenCV usa BGR
         except ValueError:
-            sys.exit("--bg-color debe tener el formato 'R,G,B', ej. '0,255,0'")
+            sys.exit("--bg-color debe tener el formato 'R,G,B' con valores 0-255, ej. '0,255,0'")
 
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -448,6 +481,17 @@ def main():
 
         print(f"Seleccionando {args.frames} key frames ...")
         key_frames = select_key_frames(frames, args.frames)
+        if len(key_frames) < args.frames:
+            ap.error(
+                f"Solo hay {len(key_frames)} frame(s) seleccionable(s) "
+                f"(extraídos {len(frames)}), no se pueden seleccionar {args.frames} key frames. "
+                f"Reduce --frames a {len(key_frames)} o usa un vídeo con más frames"
+            )
+        if len(key_frames) > args.rows * args.cols:
+            ap.error(
+                f"La cuadrícula {args.rows}x{args.cols} no puede contener {len(key_frames)} frames; "
+                "aumenta --rows/--cols o reduce --frames"
+            )
 
         print("Generando sprite sheet ...")
         sheet = build_spritesheet(key_frames, args.cell, args.cols, args.rows,

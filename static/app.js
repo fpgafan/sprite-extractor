@@ -20,6 +20,15 @@
     frameOffsets: {},
   };
 
+  // Límites de app.py. El input de keyframes usa el presupuesto de salida;
+  // preview/extractFrames se recortan internamente en gatherParams con el
+  // presupuesto de preview. El análisis del sujeto usa su propio presupuesto.
+  const RESOURCE_LIMITS = {
+    preview: { frames: 200, pixels: 25000000 },
+    process: { frames: 500, pixels: null },
+    output: { frames: 500, pixels: 50000000 },
+  };
+
   // --- referencias DOM ---
   const stepper = document.getElementById("stepper");
   const dropzone = document.getElementById("dropzone");
@@ -133,8 +142,20 @@
     return state.meta ? state.meta.frame_count - 1 : 0;
   }
 
-  function gatherParams(overrides = {}) {
-    return Object.assign(
+  function currentSpriteSize() {
+    return parseInt(sizeSelect.value, 10) || 256;
+  }
+
+  function maxKeyframesForBudget(rangeCount, budget = "preview", size = currentSpriteSize()) {
+    const limit = RESOURCE_LIMITS[budget] || RESOURCE_LIMITS.preview;
+    const pixelCap = limit.pixels === null
+      ? Infinity
+      : Math.floor(limit.pixels / (size * size));
+    return Math.max(1, Math.min(rangeCount, limit.frames, pixelCap));
+  }
+
+  function gatherParams(overrides = {}, { budget = "preview" } = {}) {
+    const params = Object.assign(
       {
         start: Math.max(0, parseInt(startSlider.value, 10) || 0),
         end: Math.max(0, parseInt(endSlider.value, 10) || 0),
@@ -167,6 +188,13 @@
       },
       overrides
     );
+    const rangeCount = Math.max(1, params.end - params.start + 1);
+    const maxFrames = maxKeyframesForBudget(rangeCount, budget, params.size);
+    params.keyframe_count = Math.max(
+      1,
+      Math.min(params.keyframe_count, rangeCount, maxFrames)
+    );
+    return params;
   }
 
   function effectiveFrameCount() {
@@ -321,11 +349,13 @@
       `${meta.frame_count} frames · ${meta.duration.toFixed(2)}s`;
 
     keyframeCountInput.min = 1;
-    keyframeCountInput.max = meta.frame_count;
-    keyframeCountInput.value = meta.frame_count;
-    state.lastKeyframeCount = meta.frame_count;
+    const maxKeyframes = maxKeyframesForBudget(meta.frame_count, "output");
+    keyframeCountInput.max = maxKeyframes;
+    keyframeCountInput.value = maxKeyframes;
+    state.lastKeyframeCount = maxKeyframes;
     allFramesCheckbox.checked = true;
     applyAllFramesMode();
+    updateRangeInfo();
 
     setChromaColor(0, 255, 0);
     loadCropPrefs();
@@ -516,17 +546,18 @@
 
   function updateRangeInfo() {
     const n = totalRangeFrames();
+    const maxKeyframes = maxKeyframesForBudget(n, "output");
     rangeInfo.textContent =
       `Rango seleccionado: ${n} frame(s) (de ${startSlider.value} a ${endSlider.value}) · ` +
       `${formatTimecode(parseInt(startSlider.value, 10))} → ${formatTimecode(parseInt(endSlider.value, 10))}`;
-    keyframeCountInput.max = n;
-    keyframeCountMax.textContent = n;
+    keyframeCountInput.max = maxKeyframes;
+    keyframeCountMax.textContent = maxKeyframes + (maxKeyframes < n ? " (límite de recursos)" : "");
     if (
       state.keyframeCountAuto ||
-      parseInt(keyframeCountInput.value, 10) > n ||
+      parseInt(keyframeCountInput.value, 10) > maxKeyframes ||
       !keyframeCountInput.value
     ) {
-      keyframeCountInput.value = n;
+      keyframeCountInput.value = maxKeyframes;
     }
     state.lastKeyframeCount = parseInt(keyframeCountInput.value, 10);
   }
@@ -536,7 +567,7 @@
     keyframeCountField.classList.toggle("hidden", allFramesCheckbox.checked);
     keyframeCountInput.disabled = allFramesCheckbox.checked;
     if (allFramesCheckbox.checked) {
-      keyframeCountInput.value = totalRangeFrames();
+      keyframeCountInput.value = maxKeyframesForBudget(totalRangeFrames(), "output");
       state.lastKeyframeCount = parseInt(keyframeCountInput.value, 10);
     }
   }
@@ -636,7 +667,11 @@
     featherValue.textContent = featherSlider.value;
     debouncedSinglePreview();
   });
-  sizeSelect.addEventListener("change", debouncedSinglePreview);
+  sizeSelect.addEventListener("change", () => {
+    updateRangeInfo();
+    if (currentStep === 4) extractFrames();
+    debouncedSinglePreview();
+  });
   pixelArtCheckbox.addEventListener("change", () => {
     applyPreviewSmoothing();
     debouncedSinglePreview();
@@ -786,7 +821,14 @@
     cropFitBtn.disabled = true;
     cropStatus.textContent = "Buscando el personaje en el rango...";
     try {
-      const res = await postJSON(`/api/sessions/${state.sessionId}/subject-bbox`, gatherParams());
+      const requestedCount = allFramesCheckbox.checked
+        ? totalRangeFrames()
+        : parseInt(keyframeCountInput.value, 10) || state.lastKeyframeCount;
+      const params = gatherParams(
+        { keyframe_count: requestedCount },
+        { budget: "process" }
+      );
+      const res = await postJSON(`/api/sessions/${state.sessionId}/subject-bbox`, params);
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
         cropStatus.textContent = `Error: ${errorText(err, res)}`;
@@ -1124,15 +1166,18 @@
   });
 
   keyframeCountInput.addEventListener("change", () => {
-    const n = totalRangeFrames();
+    const n = maxKeyframesForBudget(totalRangeFrames(), "output");
+    const previewN = maxKeyframesForBudget(totalRangeFrames(), "preview");
     const parsed = parseInt(keyframeCountInput.value, 10);
     const v = parsed > 0 ? parsed : state.lastKeyframeCount;
     keyframeCountInput.value = Math.max(1, Math.min(v, n));
     state.lastKeyframeCount = parseInt(keyframeCountInput.value, 10);
     const clampNote =
       parsed > n
-        ? ` Pediste ${parsed}, pero el rango marcado en el paso 2 solo tiene ${n} frame(s): se ha limitado a ${n}.`
-        : "";
+        ? ` Pediste ${parsed}, pero el máximo permitido es ${n} frame(s): se ha limitado a ${n}.`
+        : parsed > previewN
+          ? ` La previsualización se limita a ${previewN} frame(s); la generación final puede usar ${state.lastKeyframeCount}.`
+          : "";
     extractFrames().then(() => {
       if (clampNote) extractStatus.textContent += clampNote;
     });
@@ -1254,7 +1299,10 @@
     generateBtn.textContent = "Generando...";
     previewStatus.textContent = "Generando archivo final...";
     try {
-      const res = await postJSON(`/api/sessions/${state.sessionId}/generate`, gatherParams());
+      const res = await postJSON(
+        `/api/sessions/${state.sessionId}/generate`,
+        gatherParams({}, { budget: "output" })
+      );
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
         previewStatus.textContent = `Error: ${errorText(err, res)}`;

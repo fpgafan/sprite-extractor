@@ -3,9 +3,10 @@ con transparencia (spritesheet o PNGs individuales)."""
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
@@ -17,14 +18,36 @@ from backend import sessions
 from backend import sprite_processing as sp
 from backend.schemas import BBoxResponse, GenerateResponse, PreviewResponse, ProcessParams, SessionInfo
 
-MAX_UPLOAD_SIZE = 200 * 1024 * 1024  # 200 MB
+MAX_UPLOAD_SIZE = sessions.MAX_UPLOAD_SIZE
+CLEANUP_INTERVAL_SECONDS = 300
+
+# Presupuestos para evitar respuestas y salidas excesivamente grandes.
+MAX_PREVIEW_FRAMES = 200
+MAX_PROCESS_FRAMES = 500
+MAX_OUTPUT_FRAMES = 500
+MAX_PREVIEW_PIXELS = 25_000_000
+MAX_OUTPUT_PIXELS = 50_000_000
+MAX_SPRITESHEET_PIXELS = 50_000_000
+MAX_PREVIEW_BYTES = 50 * 1024 * 1024
+MAX_OUTPUT_BYTES = 100 * 1024 * 1024
+
+
+async def _cleanup_sessions_periodically() -> None:
+    while True:
+        await asyncio.sleep(CLEANUP_INTERVAL_SECONDS)
+        await run_in_threadpool(sessions.cleanup_old_sessions)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Limpieza de sesiones huérfanas o viejas al arrancar
-    sessions.cleanup_old_sessions()
-    yield
+    await run_in_threadpool(sessions.cleanup_old_sessions)
+    cleanup_task = asyncio.create_task(_cleanup_sessions_periodically())
+    try:
+        yield
+    finally:
+        cleanup_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await cleanup_task
 
 
 app = FastAPI(title="Sprite Extractor", lifespan=lifespan)
@@ -54,22 +77,17 @@ app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 @app.post("/api/sessions", response_model=SessionInfo)
 async def upload_video(file: UploadFile = File(...)):
-    chunks = []
-    total_size = 0
     try:
-        while chunk := await file.read(1024 * 1024):
-            total_size += len(chunk)
-            if total_size > MAX_UPLOAD_SIZE:
-                raise HTTPException(status_code=413, detail="El vídeo supera el límite de 200 MB.")
-            chunks.append(chunk)
-        data = b"".join(chunks)
-    finally:
-        await file.close()
-
-    try:
-        session = await run_in_threadpool(sessions.create_session, data, file.filename or "video.mp4")
+        # UploadFile usa un archivo temporal: create_session lo copia por bloques.
+        session = await run_in_threadpool(
+            sessions.create_session, file.file, file.filename or "video.mp4"
+        )
+    except sessions.UploadTooLargeError as e:
+        raise HTTPException(status_code=413, detail=str(e))
     except (sessions.VideoTooLongError, ValueError) as e:
         raise HTTPException(status_code=400, detail=str(e))
+    finally:
+        await file.close()
 
     return SessionInfo(
         session_id=session.id,
@@ -90,7 +108,10 @@ def _get_session(session_id: str):
 
 @app.delete("/api/sessions/{session_id}")
 def delete_session(session_id: str):
-    sessions.delete_session(session_id)
+    try:
+        sessions.delete_session(session_id)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     return {"ok": True}
 
 
@@ -110,6 +131,22 @@ def _validate_params(session, params: ProcessParams) -> None:
             raise HTTPException(status_code=400, detail="El área de recorte excede las dimensiones del vídeo")
 
 
+def _validate_processing_budget(
+    params: ProcessParams, max_frames: int, max_pixels: int | None, label: str
+) -> None:
+    # El número real puede ser menor por duplicados/exclusiones; este es el
+    # máximo posible y permite rechazar la solicitud antes de procesarla.
+    max_selected = min(params.keyframe_count, params.end - params.start + 1)
+    if max_selected > max_frames:
+        raise HTTPException(
+            status_code=400, detail=f"Demasiados frames para {label} (máximo {max_frames})."
+        )
+    if max_pixels is not None and max_selected * params.size * params.size > max_pixels:
+        raise HTTPException(
+            status_code=400, detail=f"La salida de {label} supera el presupuesto de píxeles."
+        )
+
+
 def _image_to_data_url(img) -> str:
     buf = io.BytesIO()
     img.save(buf, format="PNG")
@@ -121,12 +158,21 @@ def _image_to_data_url(img) -> str:
 def preview(session_id: str, params: ProcessParams):
     session = _get_session(session_id)
     _validate_params(session, params)
+    _validate_processing_budget(params, MAX_PREVIEW_FRAMES, MAX_PREVIEW_PIXELS, "la previsualización")
 
     info: dict = {}
     sprites = sp.process_pipeline(session, params, info)
+    images: list[str] = []
+    total_bytes = 0
+    for _, img in sprites:
+        data_url = _image_to_data_url(img)
+        total_bytes += len(data_url)
+        if total_bytes > MAX_PREVIEW_BYTES:
+            raise HTTPException(status_code=400, detail="La previsualización supera el límite de respuesta.")
+        images.append(data_url)
     return PreviewResponse(
         keyframes=[idx for idx, _ in sprites],
-        images=[_image_to_data_url(img) for _, img in sprites],
+        images=images,
         clipped=info.get("clipped", []),
     )
 
@@ -135,6 +181,7 @@ def preview(session_id: str, params: ProcessParams):
 def subject_bbox(session_id: str, params: ProcessParams):
     session = _get_session(session_id)
     _validate_params(session, params)
+    _validate_processing_budget(params, MAX_PROCESS_FRAMES, None, "el análisis del sujeto")
     box = sp.subject_union_bbox(session, params)
     if box is None:
         raise HTTPException(status_code=400, detail="No se detecta el personaje con este chroma")
@@ -146,10 +193,17 @@ def subject_bbox(session_id: str, params: ProcessParams):
 def generate(session_id: str, params: ProcessParams):
     session = _get_session(session_id)
     _validate_params(session, params)
+    _validate_processing_budget(params, MAX_OUTPUT_FRAMES, MAX_OUTPUT_PIXELS, "la exportación")
+    if params.output_mode == "spritesheet":
+        sheet_pixels = params.rows * params.cols * params.size * params.size
+        if sheet_pixels > MAX_SPRITESHEET_PIXELS:
+            raise HTTPException(status_code=400, detail="La spritesheet supera el presupuesto de píxeles.")
 
     sprites = sp.process_pipeline(session, params)
     if not sprites:
         raise HTTPException(status_code=400, detail="No se generó ningún sprite con estos parámetros")
+    if len(sprites) > MAX_OUTPUT_FRAMES:
+        raise HTTPException(status_code=400, detail="La exportación supera el número máximo de frames.")
     images = [img for _, img in sprites]
 
     if params.output_mode == "spritesheet":
@@ -161,14 +215,21 @@ def generate(session_id: str, params: ProcessParams):
         sheet = sp.build_spritesheet(images, params.rows, params.cols, params.size)
         out_file = session.dir / "spritesheet.png"
         sheet.save(out_file)
+        if out_file.stat().st_size > MAX_OUTPUT_BYTES:
+            out_file.unlink(missing_ok=True)
+            raise HTTPException(status_code=400, detail="El archivo generado supera el límite de tamaño.")
         filename = "spritesheet.png"
     elif params.output_mode == "gif":
         data = sp.build_gif(images, params.gif_fps)
+        if len(data) > MAX_OUTPUT_BYTES:
+            raise HTTPException(status_code=400, detail="El GIF supera el límite de tamaño.")
         out_file = session.dir / "animation.gif"
         out_file.write_bytes(data)
         filename = "animation.gif"
     else:
         data = sp.build_zip(images)
+        if len(data) > MAX_OUTPUT_BYTES:
+            raise HTTPException(status_code=400, detail="El ZIP supera el límite de tamaño.")
         out_file = session.dir / "sprites.zip"
         out_file.write_bytes(data)
         filename = "sprites.zip"

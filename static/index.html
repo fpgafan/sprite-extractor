@@ -143,14 +143,14 @@
     <p class="hint">Cada miniatura es el sprite ya procesado. Haz clic sobre la imagen para quitarla (vuelve a hacer clic para recuperarla); usa las flechas de debajo de cada una para ajustar su posición a mano.</p>
 
     <div class="field">
-      <label><input type="checkbox" id="all-frames-checkbox" checked> Usar todos los frames del rango (sin reducir ni buscar keyframes automáticamente)</label>
+      <label><input type="checkbox" id="all-frames-checkbox" checked> Usar todos los frames del rango (hasta el límite de recursos según el tamaño del sprite)</label>
     </div>
 
     <div class="extract-controls">
       <div class="field" id="keyframe-count-field">
         <label for="keyframe-count">Nº de frames finales</label>
         <input type="number" id="keyframe-count" min="1" value="1">
-        <p class="hint">Máximo según el rango marcado en el paso 2: <span id="keyframe-count-max">-</span> frame(s).</p>
+        <p class="hint">Máximo según el rango del paso 2, el tamaño del sprite y el límite de recursos: <span id="keyframe-count-max">-</span> frame(s).</p>
       </div>
       <div class="field">
         <label for="thumb-size-slider">Tamaño de miniatura: <span id="thumb-size-value">120</span>px</label>
