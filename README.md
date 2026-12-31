@@ -41,15 +41,32 @@ python -m venv .venv
 
 ### Script CLI alternativo
 
-`make_spritesheet.py` procesa un vídeo directamente, sin servidor:
+`make_spritesheet.py` procesa un vídeo directamente, sin servidor, con los **mismos parámetros y pipeline que la web** (usa `backend/`, así el resultado es idéntico):
 
 ```bash
-python make_spritesheet.py clip.mp4 sheet.png --frames 25 --cols 5 --rows 5 --cell 256
+python make_spritesheet.py clip.mp4 sheet.png --frames 25 --cols 5 --rows 5 --size 256
+python make_spritesheet.py clip.mp4 anim.gif --tolerance 50 --size 128
+python make_spritesheet.py clip.mp4 sprites.zip --format individual
 ```
 
-Opciones útiles: `--tolerance`, `--feather`, `--bg-color "0,255,0"`, `--anchor center|bottom`, `--center-mode global|individual`, `--preview`.
-
-`--frames` se limita al número de frames disponibles, sin repetir el último, y la cuadrícula debe tener capacidad suficiente para todos los frames seleccionados.
+| Parámetro | Equivalente en la web | Default |
+|---|---|---|
+| `--start` / `--end` | Rango de frames (in/out) | 0 / último frame |
+| `--frames` | Nº de frames finales | todos dentro del límite (500 frames, 50 M px) |
+| `--chroma "R,G,B"` | Color chroma del cuentagotas | `0,255,0` |
+| `--tolerance` | Tolerancia | 50 |
+| `--feather` | Feather (suavizado) | 0 |
+| `--crop X Y W H` | Área de captura | resolución completa del vídeo |
+| `--size` | Tamaño de sprite | 256 |
+| `--format spritesheet\|individual\|gif` | Spritesheet / .zip / GIF | spritesheet |
+| `--rows` / `--cols` | Filas y columnas | se ajustan a los frames |
+| `--margin` | Margen alrededor del sprite | 8% |
+| `--no-pixel-art` | Desactiva "Pixel art" | pixel art activado |
+| `--reverse` / `--flip-h` | Orden invertido / flip horizontal | off |
+| `--exclude 3,7` | Frames excluidos del paso 4 | ninguno |
+| `--offset IDX:DX,DY` | Ajuste manual por frame | ninguno |
+| `--gif-fps` | FPS del GIF | 12 |
+| `--preview` | Vista previa de un frame | off |
 
 ---
 
@@ -57,17 +74,16 @@ Opciones útiles: `--tolerance`, `--feather`, `--bg-color "0,255,0"`, `--anchor 
 
 1. **Subir vídeo** — máx. 200 MB y 2000 frames extraídos. Además hay límites de 4096×4096 px por frame y 200 millones de píxeles extraídos. La sesión se borra automáticamente tras 2 horas sin actividad.
 2. **Rango de frames** — marca entrada/salida en la línea de tiempo (el vídeo se muestrea a PNG por frame).
-3. **Color y recorte** — elige el chroma con el cuentagotas (RGB), ajusta **tolerancia** (cuánto color similar se considera fondo) y **feather** (suavizado del borde alfa). Dibuja el rectángulo de recorte sobre el vídeo; se recuerda por sesión.
+3. **Color y recorte** — elige el chroma con el cuentagotas (RGB), ajusta **tolerancia** (cuánto color similar se considera fondo) y **feather** (suavizado del borde alfa). Al cargar un vídeo, la zona de captura es siempre la resolución completa del vídeo; dibuja otro rectángulo sobre la imagen si quieres recortar.
 4. **Extracción** — revisa cada keyframe: excluye los que no sirvan, ajusta la posición individual (desplazamientos por frame) y previsualiza la animación con el slider de FPS.
 5. **Exportar** — spritesheet (filas × columnas), PNGs sueltos en .zip o GIF; descarga desde el botón correspondiente.
 
-Los ajustes de recorte se guardan en `localStorage` por sesión.
+El margen se recuerda en `localStorage` por sesión; el rectángulo de recorte no: al cargar un vídeo siempre se usa la resolución completa del vídeo como zona de captura.
 
 ### Detalles del procesamiento
 
 - **Chroma key HSV** con despill (elimina el tinte verde/azul de los bordes del sujeto).
-- **Desplazamiento por frame** y **centrado global opcional**: alinear todas las celdas con el bounding box de la animación completa, sin saltos entre frames.
-- **Estabilización de cámara opcional** (`x` o `xy`): el recorte sigue al personaje por centro de masa en vez de quedarse fijo — útil si el vídeo se grabó a pulso.
+- **Recorte fijo por defecto**: el rectángulo de recorte (por defecto, la resolución del vídeo) se aplica igual a todos los frames, y cada frame puede corregirse a mano con las flechas del paso 4.
 - **Pixel art**: reescalado sin interpolación suave ni alfas parciales para que los píxeles queden nítidos.
 - **Margen** configurable alrededor de cada sprite (% del lado de la celda).
 

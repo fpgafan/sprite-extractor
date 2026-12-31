@@ -76,8 +76,6 @@
   const cropFitBtn = document.getElementById("crop-fit-btn");
   const cropFullBtn = document.getElementById("crop-full-btn");
   const cropStatus = document.getElementById("crop-status");
-  const alignCenterCheckbox = document.getElementById("align-center-checkbox");
-  const stabilizeSelect = document.getElementById("stabilize-select");
 
   const singlePreviewCanvas = document.getElementById("single-preview-canvas");
   const singlePreviewCtx = singlePreviewCanvas.getContext("2d");
@@ -163,7 +161,9 @@
         chroma_r: state.chroma.r,
         chroma_g: state.chroma.g,
         chroma_b: state.chroma.b,
-        tolerance: Math.max(0, Math.min(100, parseFloat(toleranceSlider.value) || 12)),
+        tolerance: Number.isFinite(parseFloat(toleranceSlider.value))
+          ? Math.max(0, Math.min(100, parseFloat(toleranceSlider.value)))
+          : 50,
         feather: Math.max(0, Math.min(50, parseInt(featherSlider.value, 10) || 0)),
         size: parseInt(sizeSelect.value, 10) || 256,
         output_mode: outputMode(),
@@ -174,9 +174,6 @@
         flip_h: flipHCheckbox.checked,
         pixel_art: pixelArtCheckbox.checked,
         margin: Math.max(0, Math.min(40, parseFloat(marginSlider.value) || 8)),
-        align_center: alignCenterCheckbox.checked,
-        stabilize: stabilizeSelect.value,
-        stabilize_ref: state.currentFrame,
         crop_x: Math.max(0, parseInt(cropInputs.x.value, 10) || 0),
         crop_y: Math.max(0, parseInt(cropInputs.y.value, 10) || 0),
         crop_w: Math.max(0, parseInt(cropInputs.w.value, 10) || 0),
@@ -359,6 +356,12 @@
 
     setChromaColor(0, 255, 0);
     loadCropPrefs();
+    // Por defecto, la zona de captura es SIEMPRE la resolución completa del
+    // vídeo al cargar: se fuerza aunque exista un recorte guardado en
+    // localStorage (puede venir de sesiones/rectángulos antiguos). El usuario
+    // puede dibujar otro rectángulo encima si quiere recortar.
+    setCropRect({ x: 0, y: 0, w: meta.width, h: meta.height });
+    cropStatus.textContent = `Recorte por defecto: resolución del vídeo (${meta.width}x${meta.height}).`;
     updateRangeInfo();
     setCurrentFrame(0);
 
@@ -634,7 +637,7 @@
     singlePreviewFrame.textContent = frame;
     // reverse: si no, la "vista previa del frame actual" mostraría el
     // ÚLTIMO frame del vídeo en vez del actual.
-    const params = gatherParams({ start: frame, end: frame, keyframe_count: 1, excluded: [], align_center: false, reverse: false });
+    const params = gatherParams({ start: frame, end: frame, keyframe_count: 1, excluded: [], reverse: false });
     try {
       const res = await fetch(`/api/sessions/${state.sessionId}/preview`, {
         method: "POST",
@@ -684,35 +687,6 @@
   }
   applyPreviewSmoothing();
 
-  alignCenterCheckbox.addEventListener("change", () => {
-    try {
-      localStorage.setItem("spriteExtractor.alignCenter", alignCenterCheckbox.checked ? "1" : "0");
-    } catch (e) {
-      /* sin almacenamiento */
-    }
-    if (currentStep === 4) extractFrames();
-  });
-  try {
-    alignCenterCheckbox.checked = localStorage.getItem("spriteExtractor.alignCenter") === "1";
-  } catch (e) {
-    /* sin almacenamiento */
-  }
-
-  stabilizeSelect.addEventListener("change", () => {
-    try {
-      localStorage.setItem("spriteExtractor.stabilize", stabilizeSelect.value);
-    } catch (e) {
-      /* sin almacenamiento */
-    }
-    if (currentStep === 4) extractFrames();
-  });
-  try {
-    const saved = localStorage.getItem("spriteExtractor.stabilize");
-    if (saved && stabilizeSelect.querySelector(`option[value="${saved}"]`)) stabilizeSelect.value = saved;
-  } catch (e) {
-    /* sin almacenamiento */
-  }
-
   marginSlider.addEventListener("input", () => {
     marginValue.textContent = marginSlider.value;
     saveCropPrefs();
@@ -749,39 +723,12 @@
     }
   }
 
-  // legacy: recortes guardados por la versión anterior (clave global, sin
-  // id de sesión) -> se migran a la clave por sesión en el primer uso.
-  const LEGACY_CROP_KEY = "spriteExtractor.fixedCrop";
-
-  function migrateLegacyCropPrefs() {
-    try {
-      if (state.sessionId && localStorage.getItem(LEGACY_CROP_KEY) !== null &&
-          localStorage.getItem(cropStorageKey()) === null) {
-        localStorage.setItem(cropStorageKey(), localStorage.getItem(LEGACY_CROP_KEY));
-      }
-    } catch (e) {
-      /* sin almacenamiento */
-    }
-  }
-
   function loadCropPrefs() {
-    migrateLegacyCropPrefs();
     try {
       const prefs = JSON.parse(localStorage.getItem(cropStorageKey()) || "null");
       if (!prefs) return;
-      if (prefs.rect && state.meta) {
-        if (prefs.rect.x < state.meta.width && prefs.rect.y < state.meta.height) {
-          const clampedRect = {
-            x: Math.max(0, prefs.rect.x),
-            y: Math.max(0, prefs.rect.y),
-            w: Math.min(prefs.rect.w, state.meta.width - Math.max(0, prefs.rect.x)),
-            h: Math.min(prefs.rect.h, state.meta.height - Math.max(0, prefs.rect.y)),
-          };
-          setCropRect(clampedRect);
-        }
-      } else if (prefs.rect) {
-        setCropRect(prefs.rect);
-      }
+      // El rectángulo NO se restaura: al cargar un vídeo la zona de captura
+      // siempre es la resolución completa del vídeo (ver handler de subida).
       if (prefs.margin !== undefined) {
         marginSlider.value = prefs.margin;
         marginValue.textContent = prefs.margin;
@@ -1079,15 +1026,10 @@
     restoreExcludedBtn.classList.toggle("hidden", excluded === 0);
   }
 
-  const debouncedReextractIfCentered = debounce(() => {
-    if (alignCenterCheckbox.checked) extractFrames();
-  }, 400);
-
   function toggleFrameExcluded(idx) {
     if (state.excludedFrames.has(idx)) state.excludedFrames.delete(idx);
     else state.excludedFrames.add(idx);
     renderFrameSelector();
-    debouncedReextractIfCentered();
   }
 
   // --- animación en vivo de los sprites del paso 4 ---
@@ -1152,7 +1094,6 @@
   restoreExcludedBtn.addEventListener("click", () => {
     state.excludedFrames.clear();
     renderFrameSelector();
-    debouncedReextractIfCentered();
   });
 
   thumbSizeSlider.addEventListener("input", () => {

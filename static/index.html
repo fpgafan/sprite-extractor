@@ -85,12 +85,12 @@
         </div>
       </div>
       <div class="field">
-        <label for="tolerance-slider">Tolerancia: <span id="tolerance-value">12</span></label>
-        <input type="range" id="tolerance-slider" min="0" max="100" value="12">
+        <label for="tolerance-slider">Tolerancia: <span id="tolerance-value">50</span></label>
+        <input type="range" id="tolerance-slider" min="0" max="100" value="50">
       </div>
       <div class="field">
-        <label for="feather-slider">Feather (suavizado): <span id="feather-value">3</span>px</label>
-        <input type="range" id="feather-slider" min="0" max="30" value="3">
+        <label for="feather-slider">Feather (suavizado): <span id="feather-value">0</span>px</label>
+        <input type="range" id="feather-slider" min="0" max="30" value="0">
       </div>
       <div class="field">
         <label for="size-select">Tamaño de sprite</label>
@@ -109,7 +109,7 @@
     </div>
 
     <div id="fixed-crop-editor">
-      <p class="hint">Recorte manual: arrastra sobre la imagen para dibujar el rectángulo. Se usa exactamente el mismo rectángulo en todos los frames y en todas las animaciones (se recuerda por vídeo), así el personaje mantiene tamaño y posición.</p>
+      <p class="hint">Recorte manual: arrastra sobre la imagen para dibujar el rectángulo (por defecto se usa la resolución completa del vídeo). Se usa exactamente el mismo rectángulo en todos los frames y en todas las animaciones (se recuerda por vídeo), así el personaje mantiene tamaño y posición.</p>
       <div class="monitor"><canvas id="crop-canvas"></canvas></div>
       <div class="crop-fields">
         <label for="crop-x">X</label>
@@ -157,20 +157,6 @@
         <input type="range" id="thumb-size-slider" min="64" max="240" step="8" value="120">
       </div>
       <button id="reextract-btn" class="secondary">Volver a extraer</button>
-    </div>
-
-    <div class="field">
-      <label><input type="checkbox" id="align-center-checkbox"> Alinear centrado (centra la animación completa en la celda, sin saltos entre frames)</label>
-    </div>
-
-    <div class="field">
-      <label for="stabilize-select">Estabilizar cámara (si el vídeo desplaza la cámara)</label>
-      <select id="stabilize-select">
-        <option value="off">No</option>
-        <option value="x">Solo horizontal (conserva saltos)</option>
-        <option value="xy">Horizontal y vertical</option>
-      </select>
-      <p class="hint">El recorte sigue al personaje en cada frame, tomando como referencia el frame en el que lo dibujaste.</p>
     </div>
 
     <p id="extract-status" class="status" role="status" aria-live="polite"></p>
